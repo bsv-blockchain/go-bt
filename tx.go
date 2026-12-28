@@ -219,6 +219,17 @@ func (tx *Tx) ReadFromWithArena(r io.Reader, a *Arena) (int64, error) {
 	return bytesRead, nil
 }
 
+// maxTxsInitialAlloc caps the initial capacity pre-allocated by Txs.ReadFrom
+// from the untrusted leading varint tx-count. The count comes from the stream
+// and is not bounded by any remaining-length check (r is a streaming
+// io.Reader), so it must not size the slice directly: a 9-byte "ff..ff" varint
+// declares 2^64-1 txs and would otherwise force make([]*Tx, 2^64-1), which
+// panics (makeslice: len out of range) or exhausts memory before a single tx
+// is read. 8,192 pointers is 64 KiB on 64-bit, the same amount scriptReadChunk
+// lets a declared script length buy. Larger blocks grow the slice via append as
+// their txs are decoded.
+const maxTxsInitialAlloc = 8 * 1024
+
 // ReadFrom txs from a block in a `bt.Txs`. This assumes a preceding varint detailing
 // the total number of txs that the reader will provide.
 func (tt *Txs) ReadFrom(r io.Reader) (int64, error) {
@@ -231,7 +242,7 @@ func (tt *Txs) ReadFrom(r io.Reader) (int64, error) {
 		return bytesRead, err
 	}
 
-	*tt = make([]*Tx, txCount)
+	*tt = make([]*Tx, 0, int(min(uint64(txCount), uint64(maxTxsInitialAlloc))))
 
 	for i := uint64(0); i < uint64(txCount); i++ {
 		tx := new(Tx)
@@ -241,7 +252,7 @@ func (tt *Txs) ReadFrom(r io.Reader) (int64, error) {
 			return bytesRead, err
 		}
 
-		(*tt)[i] = tx
+		*tt = append(*tt, tx)
 	}
 
 	return bytesRead, nil
